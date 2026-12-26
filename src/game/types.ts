@@ -1,5 +1,6 @@
 export type GamePhase =
   | 'title'
+  | 'act1_follow'
   | 'intro'
   | 'chase'
   | 'chapter_clear'
@@ -42,7 +43,7 @@ export interface ToastNotice {
 }
 
 export interface StorySubtitle {
-  speaker: 'kakek' | 'lonceng' | 'warga' | 'narator';
+  speaker: 'arka' | 'kakek' | 'lonceng' | 'sekar' | 'warga' | 'narator';
   speakerLabel: string;
   text: string;
   isLieHint?: boolean;
@@ -68,12 +69,18 @@ export interface HudSnapshot {
   markers: CompassMarker[];
   toast: ToastNotice | null;
   subtitle: StorySubtitle | null;
-  // Babak 1 chase telemetry
+  // Vertical slice 0–5 minute telemetry
+  act1Progress: number; // 0..1 toward Kakek's pier beacon
   chaseProgress: number; // 0..1 toward safe village harbor
   tideGapMeters: number; // meters between Black Tide and boat
   bellLieActive: boolean;
+  parryReady: boolean;
+  parryWindowActive: boolean;
+  parryCount: number;
+  checkpointLabel: string;
   chapterTitle: string;
   gameoverReason: string;
+  controlHint: string | null;
 }
 
 export interface OpenWorldIdea {

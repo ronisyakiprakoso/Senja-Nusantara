@@ -39,11 +39,17 @@ const INITIAL_HUD: HudSnapshot = {
   markers: [],
   toast: null,
   subtitle: null,
+  act1Progress: 0,
   chaseProgress: 0,
   tideGapMeters: 38,
   bellLieActive: false,
-  chapterTitle: 'Desa Tanpa Bayangan',
+  parryReady: true,
+  parryWindowActive: false,
+  parryCount: 0,
+  checkpointLabel: 'Checkpoint 1 · Dermaga',
+  chapterTitle: 'Matahari yang Dicuri',
   gameoverReason: '',
+  controlHint: null,
 };
 
 function formatClock(totalSec: number): string {
@@ -148,6 +154,10 @@ function SubtitleBanner({ subtitle }: { subtitle: StorySubtitle }) {
   const accent =
     subtitle.isLieHint
       ? '#ff6e4d'
+      : subtitle.speaker === 'arka'
+      ? '#7cefe4'
+      : subtitle.speaker === 'sekar'
+      ? '#ff9d6e'
       : subtitle.speaker === 'lonceng'
       ? '#f3cf85'
       : subtitle.speaker === 'warga'
@@ -304,7 +314,7 @@ export default function App() {
           <div className="mt-2 flex flex-col items-center">
             <TitleWordmark />
             <p className="mt-2 text-center text-xs font-medium tracking-[0.22em] text-[#fcf3df]/90 uppercase drop-shadow-[0_2px_6px_rgba(0,0,0,0.65)]">
-              Babak 1 · Desa Tanpa Bayangan
+              Matahari yang Dicuri · Menit 0–5
             </p>
           </div>
 
@@ -344,7 +354,7 @@ export default function App() {
               className="rounded-full px-4 py-1.5 text-[11px] font-medium tracking-wider text-[#f3ebd8]/90"
               style={{ backgroundColor: 'rgba(12, 26, 36, 0.56)' }}
             >
-              WASD / Panah Layar · Shift Angin Cepat · Space Lompat Ombak · E Lonceng · Esc Jeda
+              WASD Kemudi · Shift Angin Cepat · E Lonceng (Ungkap & Tangkis) · Space Lompat · Esc Jeda
             </div>
           </div>
         </div>
@@ -359,7 +369,7 @@ export default function App() {
             style={{ backgroundColor: 'rgba(6, 10, 16, 0.88)' }}
           >
             <span className="font-display text-xs tracking-[0.26em] text-[#f3cf85]/85 uppercase">
-              Prolog · Suar Terakhir
+              Matahari Berhenti · Batara Kelam
             </span>
             <button
               type="button"
@@ -381,8 +391,8 @@ export default function App() {
         </div>
       )}
 
-      {/* ACTIVE PLAYING / CHASE HUD */}
-      {(hud.phase === 'playing' || hud.phase === 'chase') && (
+      {/* ACTIVE PLAYING / ACT 1 / CHASE HUD */}
+      {(hud.phase === 'playing' || hud.phase === 'act1_follow' || hud.phase === 'chase') && (
         <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-4 sm:p-5">
           {/* Top Row */}
           <div className="flex items-start justify-between gap-2">
@@ -405,6 +415,16 @@ export default function App() {
                   ))}
                   <span className="ml-1 tabular-nums text-[11px] font-bold uppercase tracking-wider text-[#ffc9b3]">
                     -{hud.tideGapMeters}m
+                  </span>
+                </div>
+              ) : hud.phase === 'act1_follow' ? (
+                <div
+                  className="flex items-center gap-2 rounded-full border border-[#f3cf85]/45 px-3.5 py-1.5"
+                  style={{ backgroundColor: 'rgba(13, 28, 38, 0.8)' }}
+                >
+                  <BeaconIcon lit />
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-[#f8e2a6]">
+                    Dermaga Kakek
                   </span>
                 </div>
               ) : (
@@ -435,7 +455,7 @@ export default function App() {
               </span>
             </div>
 
-            {/* Top-Center: Chase Escape Progress Bar OR Compass */}
+            {/* Top-Center: Act 1 / Chase Progress Bar OR Compass */}
             <div className="hidden sm:flex sm:flex-col sm:items-center sm:gap-1.5">
               {hud.phase === 'chase' ? (
                 <div
@@ -461,6 +481,22 @@ export default function App() {
                     />
                   </div>
                 </div>
+              ) : hud.phase === 'act1_follow' ? (
+                <div
+                  className="flex w-[280px] flex-col gap-1 rounded-full border border-[#f3cf85]/35 px-4 py-1.5"
+                  style={{ backgroundColor: 'rgba(13, 28, 38, 0.8)' }}
+                >
+                  <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider">
+                    <span className="text-[#d6e0e4]">Matahari Berhenti</span>
+                    <span className="text-[#f8d88e]">Dermaga</span>
+                  </div>
+                  <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-[#f6efe2]/15">
+                    <div
+                      className="h-full rounded-full bg-[#f3cf85] transition-all duration-100"
+                      style={{ width: `${Math.max(5, Math.round(hud.act1Progress * 100))}%` }}
+                    />
+                  </div>
+                </div>
               ) : (
                 <CompassBar hud={hud} />
               )}
@@ -468,6 +504,17 @@ export default function App() {
 
             {/* Top-Right Utility Buttons */}
             <div className="pointer-events-auto flex items-center gap-1.5">
+              {hud.phase === 'act1_follow' && (
+                <button
+                  type="button"
+                  onClick={() => gameRef.current?.skipIntroToChase()}
+                  className="flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-[#f6efe2]/25 px-3 text-[11px] font-semibold text-[#f3ebd8] transition-colors hover:border-[#f3cf85]/75 hover:text-[#f3cf85]"
+                  style={{ backgroundColor: 'rgba(13, 28, 38, 0.76)' }}
+                >
+                  <SkipForward className="h-3.5 w-3.5" />
+                  <span className="hidden md:inline">Lewati</span>
+                </button>
+              )}
               {hud.phase === 'playing' && (
                 <button
                   type="button"
@@ -527,9 +574,27 @@ export default function App() {
             </div>
           )}
 
-          {/* Bottom Cluster: Live Subtitle Banner + Wind Energy Gauge */}
-          <div className="flex flex-col items-center gap-2.5">
+          {/* Bottom Cluster: Live Subtitle Banner + Control Hint + Wind Energy Gauge */}
+          <div className="flex flex-col items-center gap-2">
             {hud.subtitle && <SubtitleBanner subtitle={hud.subtitle} />}
+
+            {hud.controlHint && (hud.phase === 'act1_follow' || hud.phase === 'chase') && (
+              <div
+                className="flex items-center gap-1.5 rounded-full border px-4 py-1 text-[11px] font-bold tracking-wider"
+                style={{
+                  backgroundColor: hud.parryWindowActive
+                    ? 'rgba(72, 26, 18, 0.92)'
+                    : 'rgba(13, 28, 38, 0.78)',
+                  borderColor: hud.parryWindowActive
+                    ? 'rgba(255, 130, 82, 0.85)'
+                    : 'rgba(243, 207, 133, 0.35)',
+                  color: hud.parryWindowActive ? '#ffe099' : '#f3ebd8',
+                }}
+              >
+                <Bell className="h-3.5 w-3.5 text-[#f3cf85]" />
+                <span>{hud.controlHint}</span>
+              </div>
+            )}
 
             {hud.nearBeaconName && hud.phase === 'playing' && (
               <div
@@ -623,11 +688,16 @@ export default function App() {
         <div className="pointer-events-none fixed inset-0 z-30 flex flex-col justify-between p-5 sm:p-8">
           <div className="mx-auto mt-4 text-center">
             <span className="rounded-full border border-[#f3cf85]/50 bg-[#14232d]/85 px-4 py-1 font-display text-xs tracking-[0.22em] text-[#f8d88e] uppercase">
-              Babak 1 Selesai
+              Menit 0–5 Selesai · Suar 1/5 Menyala
             </span>
             <h2 className="mt-2 font-display text-2xl font-bold tracking-wider text-[#fcf4e3] drop-shadow-[0_2px_10px_rgba(0,0,0,0.75)] sm:text-3xl">
-              Desa Tanpa Bayangan
+              Air Pasang Hitam
             </h2>
+            {hud.parryCount > 0 && (
+              <p className="mt-1 text-xs font-medium tracking-wider text-[#8ae6dc]">
+                {hud.parryCount}× Tangkisan Lonceng Berhasil
+              </p>
+            )}
           </div>
 
           <div className="pointer-events-auto mx-auto flex w-full max-w-xl flex-col items-center gap-4">
@@ -672,6 +742,9 @@ export default function App() {
             <p className="mt-2 text-xs leading-relaxed text-[#e2d6d0]">
               {hud.gameoverReason}
             </p>
+            <p className="mt-1 text-[11px] font-semibold tracking-wider text-[#f3cf85]/90">
+              {hud.checkpointLabel}
+            </p>
             <div className="mt-5 flex flex-col gap-2.5">
               <button
                 type="button"
@@ -679,7 +752,7 @@ export default function App() {
                 className="flex cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#e09d3e] py-2.5 text-sm font-bold uppercase tracking-wider text-[#13222c] hover:bg-[#f0b457]"
               >
                 <RotateCcw className="h-4 w-4" />
-                Ulangi Pelarian
+                Ulangi dari Checkpoint
               </button>
               <button
                 type="button"

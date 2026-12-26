@@ -7,6 +7,10 @@ export class ArchipelagoAudio {
   private windFilter: BiquadFilterNode | null = null;
   private tideGain: GainNode | null = null;
   private tideFilter: BiquadFilterNode | null = null;
+  private gamelanTimer: number | null = null;
+  private gamelanStep = 0;
+  private dangerLevel = 0;
+  private musicActive = false;
   private muted = false;
   private started = false;
 
@@ -111,6 +115,98 @@ export class ArchipelagoAudio {
     this.tideGain = tideGain;
     this.tideFilter = tideFilter;
     this.started = true;
+    this.startGamelanLoop();
+  }
+
+  /** Layered Slendro gamelan loop: intensifies seamlessly as dangerLevel (0..1) rises */
+  private startGamelanLoop(): void {
+    if (this.gamelanTimer !== null) return;
+    const pelogSaron = [293.66, 329.63, 392.0, 440.0, 523.25, 587.33]; // D, E, G, A, C, D
+    const bonangHi = [587.33, 659.25, 783.99, 880.0, 1046.5];
+    const slenthem = [146.83, 164.81, 196.0, 220.0];
+    const pattern = [0, 2, 1, 3, 4, 2, 5, 3];
+
+    const stepTick = () => {
+      if (!this.ctx || !this.masterGain || this.muted || !this.musicActive) {
+        this.gamelanTimer = window.setTimeout(stepTick, 360);
+        return;
+      }
+      const d = this.dangerLevel;
+      const now = this.ctx.currentTime;
+      const s = this.gamelanStep++;
+
+      // Layer 1: Calm metallic saron / gender melody (always present)
+      if (s % (d > 0.45 ? 1 : 2) === 0) {
+        const note = pelogSaron[pattern[s % pattern.length]];
+        this.playMetallophone(note, now, 0.055 + d * 0.035, 1.05 - d * 0.35);
+      }
+
+      // Layer 2: Kendang drum pulse + Kempul accent (tension >= 0.22)
+      if (d >= 0.22 && s % 2 === 0) {
+        this.playKendang(s % 4 === 0 ? 112 : 165, now, 0.06 + d * 0.09);
+      }
+      if (d >= 0.2 && s % 8 === 0) {
+        this.playMetallophone(slenthem[(s / 8) % slenthem.length], now, 0.095 + d * 0.04, 2.2);
+      }
+
+      // Layer 3: Rapid interlocking Bonang ostinato (danger >= 0.55)
+      if (d >= 0.55) {
+        const hi = bonangHi[(s * 3 + Math.floor(s / 4)) % bonangHi.length];
+        this.playMetallophone(hi, now + 0.09, 0.04 + (d - 0.5) * 0.07, 0.42);
+      }
+
+      const tempoMs = Math.round(420 - d * 215); // 420ms calm -> 205ms urgent!
+      this.gamelanTimer = window.setTimeout(stepTick, tempoMs);
+    };
+
+    this.gamelanTimer = window.setTimeout(stepTick, 250);
+  }
+
+  private playMetallophone(freq: number, start: number, amp: number, dur: number): void {
+    if (!this.ctx || !this.masterGain) return;
+    const o1 = this.ctx.createOscillator();
+    const o2 = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    o1.type = 'sine';
+    o2.type = 'triangle';
+    o1.frequency.setValueAtTime(freq, start);
+    o2.frequency.setValueAtTime(freq * 2.012, start); // authentic slight gamelan shimmer beating
+    const g2 = this.ctx.createGain();
+    g2.gain.value = 0.28;
+
+    gain.gain.setValueAtTime(0.0001, start);
+    gain.gain.exponentialRampToValueAtTime(amp, start + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+
+    o1.connect(gain);
+    o2.connect(g2);
+    g2.connect(gain);
+    gain.connect(this.masterGain);
+    o1.start(start);
+    o2.start(start);
+    o1.stop(start + dur + 0.05);
+    o2.stop(start + dur + 0.05);
+  }
+
+  private playKendang(freq: number, start: number, amp: number): void {
+    if (!this.ctx || !this.masterGain) return;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(freq * 1.35, start);
+    osc.frequency.exponentialRampToValueAtTime(freq * 0.52, start + 0.14);
+    gain.gain.setValueAtTime(0.0001, start);
+    gain.gain.exponentialRampToValueAtTime(amp, start + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.18);
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(start);
+    osc.stop(start + 0.2);
+  }
+
+  public setMusicState(active: boolean, danger = 0): void {
+    this.musicActive = active;
+    this.dangerLevel = Math.max(0, Math.min(1, danger));
   }
 
   public setMuted(muted: boolean): void {
@@ -236,6 +332,53 @@ export class ArchipelagoAudio {
     gain.connect(this.masterGain);
     osc.start(now);
     osc.stop(now + 0.4);
+  }
+
+  /** Groaning timber crack + water crash when a coastal stilt house collapses */
+  public playHouseCollapse(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    [92, 138, 62].forEach((f, idx) => {
+      const osc = this.ctx!.createOscillator();
+      const gain = this.ctx!.createGain();
+      osc.type = idx === 2 ? 'sawtooth' : 'square';
+      const t = now + idx * 0.045;
+      osc.frequency.setValueAtTime(f, t);
+      osc.frequency.exponentialRampToValueAtTime(f * 0.45, t + 0.36);
+
+      const filter = this.ctx!.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = 320;
+
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.exponentialRampToValueAtTime(0.14 / (idx + 1), t + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.42);
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.masterGain!);
+      osc.start(t);
+      osc.stop(t + 0.45);
+    });
+  }
+
+  /** Bright resonant brass shield deflection when ringing the bell to parry a collapse wave */
+  public playBellParry(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    [587.33, 880.0, 1174.66, 1760.0].forEach((f, idx) => {
+      const osc = this.ctx!.createOscillator();
+      const gain = this.ctx!.createGain();
+      osc.type = idx % 2 === 0 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(f, now);
+      osc.frequency.exponentialRampToValueAtTime(f * 1.015, now + 0.45);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.exponentialRampToValueAtTime(0.18 / (idx + 1), now + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.9 - idx * 0.12);
+      osc.connect(gain);
+      gain.connect(this.masterGain!);
+      osc.start(now);
+      osc.stop(now + 0.95);
+    });
   }
 
   /** Soft Slendro/Pelog harmonic chime when collecting a Sun Pearl */
@@ -378,6 +521,10 @@ export class ArchipelagoAudio {
   }
 
   public dispose(): void {
+    if (this.gamelanTimer !== null) {
+      window.clearTimeout(this.gamelanTimer);
+      this.gamelanTimer = null;
+    }
     if (this.ctx) {
       void this.ctx.close();
       this.ctx = null;

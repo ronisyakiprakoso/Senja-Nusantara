@@ -1265,3 +1265,113 @@ export function buildCurrentGate(tex: ProceduralTextures): THREE.Group {
   return group;
 }
 
+export interface StiltHouseRig {
+  root: THREE.Group;
+  cabin: THREE.Group;
+  lanternGlow: THREE.Sprite;
+  warningRing: THREE.Mesh;
+}
+
+/** Traditional Nusantara coastal stilt house (rumah panggung) that collapses during Air Pasang Hitam */
+export function buildStiltHouse(tex: ProceduralTextures): StiltHouseRig {
+  const root = new THREE.Group();
+  const cabin = new THREE.Group();
+  root.add(cabin);
+
+  const woodMat = new THREE.MeshStandardMaterial({
+    map: tex.teakAlbedo,
+    bumpMap: tex.teakBump,
+    bumpScale: 0.14,
+    color: 0x6f4a2e,
+    roughness: 0.88,
+  });
+  const wallMat = new THREE.MeshStandardMaterial({
+    map: tex.teakAlbedo,
+    bumpMap: tex.teakBump,
+    bumpScale: 0.1,
+    color: 0x8e6942,
+    roughness: 0.92,
+  });
+  const thatchMat = new THREE.MeshStandardMaterial({
+    map: tex.rockBump,
+    color: 0x6e4e2e,
+    roughness: 0.96,
+  });
+  const windowMat = new THREE.MeshStandardMaterial({
+    color: 0xffdf96,
+    emissive: 0xff9f38,
+    emissiveIntensity: 1.8,
+    roughness: 0.2,
+  });
+
+  // Four deep timber pilings anchored in the seabed
+  const postGeo = new THREE.CylinderGeometry(0.28, 0.34, 8.2, 8);
+  for (const sx of [-2.4, 2.4]) {
+    for (const sz of [-2.1, 2.1]) {
+      const p = new THREE.Mesh(postGeo, woodMat);
+      p.position.set(sx, 2.4, sz);
+      p.castShadow = true;
+      cabin.add(p);
+    }
+  }
+
+  // Cross-braced deck floor above waves
+  const deck = new THREE.Mesh(new THREE.BoxGeometry(6.4, 0.42, 5.8), woodMat);
+  deck.position.set(0, 5.0, 0);
+  deck.castShadow = true;
+  deck.receiveShadow = true;
+  cabin.add(deck);
+
+  // Woven timber cabin body
+  const walls = new THREE.Mesh(new THREE.BoxGeometry(4.8, 3.2, 4.2), wallMat);
+  walls.position.set(0, 6.8, 0);
+  walls.castShadow = true;
+  walls.receiveShadow = true;
+  cabin.add(walls);
+
+  // Glowing front doorway / window opening
+  const win = new THREE.Mesh(new THREE.BoxGeometry(1.15, 1.35, 0.15), windowMat);
+  win.position.set(0, 6.75, 2.12);
+  cabin.add(win);
+
+  // Traditional sloped Nusantara pitched thatch roof
+  const roof = new THREE.Mesh(new THREE.ConeGeometry(4.9, 3.5, 4), thatchMat);
+  roof.position.set(0, 10.05, 0);
+  roof.rotation.y = Math.PI / 4;
+  roof.scale.set(1.12, 1.0, 0.98);
+  roof.castShadow = true;
+  cabin.add(roof);
+
+  // Soft porch lantern halo for eerie twilight silhouettes
+  const lanternGlow = new THREE.Sprite(
+    new THREE.SpriteMaterial({
+      map: tex.softGlow,
+      color: 0xffb34e,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      opacity: 0.72,
+    })
+  );
+  lanternGlow.scale.set(7.5, 7.5, 1);
+  lanternGlow.position.set(0, 6.7, 2.55);
+  cabin.add(lanternGlow);
+
+  // Subtle sea-level warning ring (only visible as collapse wave begins!)
+  const warningRing = new THREE.Mesh(
+    new THREE.RingGeometry(4.8, 5.8, 32),
+    new THREE.MeshBasicMaterial({
+      color: 0xff6e42,
+      transparent: true,
+      opacity: 0.0,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    })
+  );
+  warningRing.rotation.x = -Math.PI / 2;
+  warningRing.position.set(0, 0.55, 0);
+  root.add(warningRing);
+
+  return { root, cabin, lanternGlow, warningRing };
+}

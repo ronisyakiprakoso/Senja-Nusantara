@@ -14,11 +14,13 @@ import {
   buildPalmInstancedParts,
   buildRockArch,
   buildSeagull,
+  buildStiltHouse,
   type BataraRig,
   type BeaconRig,
   type BellRig,
   type BoatRig,
   type KakekRig,
+  type StiltHouseRig,
 } from './models';
 import { createProceduralTextures, type ProceduralTextures } from './textures';
 import type {
@@ -199,6 +201,36 @@ interface ChaseHazardActor {
   hitCooldown: number;
 }
 
+const ACT1_BUOYS_DEF = [
+  { x: -14, z: 48 },
+  { x: -2, z: 43 },
+  { x: 10, z: 39 },
+];
+
+const STILT_HOUSES_DEF = [
+  { x: 24, z: 22, rotY: 0.35, tiltDir: 1 },
+  { x: 34, z: 48, rotY: -2.6, tiltDir: -1 },
+  { x: 64, z: 29, rotY: -2.4, tiltDir: -1 },
+  { x: 74, z: 0, rotY: 0.3, tiltDir: 1 },
+  { x: 96, z: 28, rotY: -2.7, tiltDir: -1 },
+  { x: 112, z: 7, rotY: 0.25, tiltDir: 1 },
+];
+
+const CHECKPOINTS = [
+  { label: 'Checkpoint 1 · Dermaga', x: 14, z: 40, heading: -1.2, tideX: -24 },
+  { label: 'Checkpoint 2 · Gapura Karang', x: 54, z: 16, heading: -1.38, tideX: 16 },
+];
+
+interface StiltHouseActor {
+  rig: StiltHouseRig;
+  x: number;
+  z: number;
+  tiltDir: number;
+  state: 'idle' | 'warning' | 'parried' | 'collapsing' | 'fallen';
+  timer: number;
+  hitDone: boolean;
+}
+
 const CHASE_GATES_DEF = [
   { x: 26, z: 36, rotY: -1.02 },
   { x: ROCK_ARCH.x, z: ROCK_ARCH.z, rotY: ROCK_ARCH.angle },
@@ -249,6 +281,8 @@ export class ArchipelagoGame {
 
   private chaseGates: ChaseGateActor[] = [];
   private chaseHazards: ChaseHazardActor[] = [];
+  private stiltHouses: StiltHouseActor[] = [];
+  private act1Buoys: { mesh: THREE.Group; x: number; z: number; reached: boolean }[] = [];
   private beacons: {
     rig: BeaconRig;
     x: number;
@@ -281,7 +315,8 @@ export class ArchipelagoGame {
   private hitstopTimer = 0;
   private shakeIntensity = 0;
 
-  // Intro & Babak 1 Chase State
+  // Act 1 (0-2m) + Intro Twist + Act 2 (2-5m) Chase State
+  private act1Flags = { line2: false, line3: false, bellDone: false };
   private introTime = 0;
   private introFlags = {
     beaconLit: false,
@@ -291,15 +326,19 @@ export class ArchipelagoGame {
     bellSpeak: false,
   };
   private chaseElapsed = 0;
+  private checkpointId = 0;
   private tideX = -26;
   private hullHp = 3;
   private readonly maxHullHp = 3;
   private hitInvuln = 0;
   private bellFlags = { warn1: false, lie: false, reveal: false };
   private bellLieActive = false;
+  private parryWindowActive = false;
+  private parryCount = 0;
   private epilogueTimer = 0;
   private epilogueStep = 0;
   private gameoverReason = '';
+  private controlHint: string | null = null;
 
   // Boat physics state
   private boatX = 12;
@@ -666,6 +705,60 @@ export class ArchipelagoGame {
       mesh.visible = false;
       this.scene.add(mesh);
       this.chaseHazards.push({ mesh, x: h.x, z: h.z, radius: h.radius * 0.78, hitCooldown: 0 });
+    }
+
+    // Coastal Nusantara stilt houses (rumah panggung) that groan & collapse during Air Pasang Hitam
+    for (const sh of STILT_HOUSES_DEF) {
+      const rig = buildStiltHouse(this.textures);
+      rig.root.position.set(sh.x, 0, sh.z);
+      rig.root.rotation.y = sh.rotY;
+      rig.root.visible = false;
+      this.scene.add(rig.root);
+      this.stiltHouses.push({
+        rig,
+        x: sh.x,
+        z: sh.z,
+        tiltDir: sh.tiltDir,
+        state: 'idle',
+        timer: 0,
+        hitDone: false,
+      });
+    }
+
+    // Act 1 warm floating lantern guide markers leading Arka to Kakek's pier
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0xffdc82,
+      transparent: true,
+      opacity: 0.58,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    for (const ab of ACT1_BUOYS_DEF) {
+      const g = new THREE.Group();
+      const ring = new THREE.Mesh(new THREE.RingGeometry(2.6, 3.3, 32), ringMat.clone());
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.y = 0.55;
+      g.add(ring);
+
+      const glow = new THREE.Sprite(
+        new THREE.SpriteMaterial({
+          map: this.textures.softGlow,
+          color: 0xffd570,
+          transparent: true,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+          opacity: 0.65,
+        })
+      );
+      glow.scale.set(5.2, 5.2, 1);
+      glow.position.y = 2.4;
+      g.add(glow);
+
+      g.position.set(ab.x, 0, ab.z);
+      g.visible = false;
+      this.scene.add(g);
+      this.act1Buoys.push({ mesh: g, x: ab.x, z: ab.z, reached: false });
     }
   }
 
@@ -1290,12 +1383,16 @@ export class ArchipelagoGame {
 
   // ===== Public Control API =====
 
-  /** Launches the dramatic Opening Cinematic (Kakek -> Batara Kelam -> Lonceng -> Chase) */
+  /** Starts Menit 0–5: Playable Act 1 sailing intro (Matahari Berhenti) -> Twist -> Air Pasang Hitam */
   public startStory(): void {
     this.audio.unlock();
     this.resetWorldEntities();
-    this.phase = 'intro';
+    this.phase = 'act1_follow';
     this.timePreset = 'senja';
+    this.checkpointId = 0;
+    this.parryCount = 0;
+    this.parryWindowActive = false;
+    this.act1Flags = { line2: false, line3: false, bellDone: false };
     this.introTime = 0;
     this.introFlags = {
       beaconLit: false,
@@ -1305,14 +1402,19 @@ export class ArchipelagoGame {
       bellSpeak: false,
     };
 
-    this.boatX = 12;
-    this.boatZ = 40;
-    this.boatHeading = -1.18;
-    this.boatSpeed = 0;
+    // Start Arka sailing right toward Kakek's golden pier lantern
+    this.boatX = -28;
+    this.boatZ = 54;
+    this.boatHeading = -1.165;
+    this.boatSpeed = 6;
+    this.boatTurnVel = 0;
+    this.camYawOffset = 0;
+    this.controlHint = 'WASD Kemudi · Shift Angin Cepat · Ikuti Suar Kakek';
 
     this.kakek.group.visible = true;
     this.kakek.group.position.set(10.6, 1.62, 34.4);
-    this.kakek.rightArm.rotation.x = 0;
+    this.kakek.group.rotation.z = 0;
+    this.kakek.rightArm.rotation.x = -0.35;
     this.batara.group.visible = false;
     this.batara.group.position.set(-22, -48, 56);
     this.kakekBell.group.visible = false;
@@ -1321,23 +1423,51 @@ export class ArchipelagoGame {
     this.villagerShadow.visible = false;
     this.chaseGates.forEach((g) => { g.mesh.visible = false; g.used = false; });
     this.chaseHazards.forEach((h) => { h.mesh.visible = false; h.hitCooldown = 0; });
+    this.resetStiltHouses(false);
+    this.act1Buoys.forEach((b) => { b.mesh.visible = true; b.reached = false; });
 
     this.showSubtitle(
       {
         speaker: 'kakek',
         speakerLabel: 'Kakek',
-        text: 'Pasang layar, Nak… biar suar terakhir ini menjaga jalanmu.',
+        text: 'Arka! Layar senja sudah naik—kemudikan perahumu ke dermaga sebelum matahari berhenti!',
       },
-      4.8
+      5.2
+    );
+    this.audio.setMusicState(true, 0.08);
+    this.pushToast('Menit 0–2 · Matahari Berhenti', 'Ikuti cahaya suar Kakek menuju dermaga');
+    this.emitHud();
+  }
+
+  private beginIntroTwist(): void {
+    this.phase = 'intro';
+    this.timePreset = 'senja';
+    this.introTime = 0;
+    this.controlHint = null;
+    this.boatX = 12;
+    this.boatZ = 40;
+    this.boatHeading = -1.18;
+    this.boatSpeed = 0;
+    this.boatTurnVel = 0;
+    this.act1Buoys.forEach((b) => (b.mesh.visible = false));
+    this.audio.setMusicState(true, 0.52);
+    this.showSubtitle(
+      {
+        speaker: 'kakek',
+        speakerLabel: 'Kakek',
+        text: 'Bagus, Arka… pegang loncengku baik-baik. Suar terakhir akan menyala!',
+      },
+      2.8
     );
     this.emitHud();
   }
 
-  /** Skip straight from Opening Cinematic into the Black Tide Escape chase */
+  /** Skip straight from Act 1 / Intro Twist into Air Pasang Hitam escape */
   public skipIntroToChase(): void {
-    if (this.phase === 'intro') {
+    if (this.phase === 'intro' || this.phase === 'act1_follow') {
       this.audio.unlock();
-      this.enterChasePhase();
+      this.checkpointId = 0;
+      this.enterChasePhase(false);
     }
   }
 
@@ -1349,6 +1479,7 @@ export class ArchipelagoGame {
     }
     this.phase = 'playing';
     this.timePreset = 'siang';
+    this.controlHint = null;
     this.kakek.group.visible = false;
     this.batara.group.visible = false;
     this.tideWall.mesh.visible = false;
@@ -1357,74 +1488,125 @@ export class ArchipelagoGame {
     this.kakekBell.group.visible = true;
     this.chaseGates.forEach((g) => (g.mesh.visible = false));
     this.chaseHazards.forEach((h) => (h.mesh.visible = false));
+    this.resetStiltHouses(false);
+    this.act1Buoys.forEach((b) => (b.mesh.visible = false));
     this.audio.updateTideThreat(0);
+    this.audio.setMusicState(true, 0.12);
     this.subtitle = null;
     this.bellLieActive = false;
+    this.parryWindowActive = false;
     this.pushToast('Jelajah Kepulauan', 'Nyalakan 5 Suar Kuno & kumpulkan 12 Mutiara Surya');
     this.emitHud();
   }
 
-  /** Retry only the Babak 1 Black Tide Escape instantly */
+  /** Retry Air Pasang Hitam from the latest checkpoint (only a few seconds back!) */
   public retryChase(): void {
     this.audio.unlock();
-    this.enterChasePhase();
+    this.enterChasePhase(true);
   }
 
-  private enterChasePhase(): void {
+  private resetStiltHouses(visible: boolean): void {
+    for (const sh of this.stiltHouses) {
+      sh.rig.root.visible = visible;
+      sh.rig.cabin.position.set(0, 0, 0);
+      sh.rig.cabin.rotation.set(0, 0, 0);
+      (sh.rig.warningRing.material as THREE.MeshBasicMaterial).opacity = 0;
+      (sh.rig.lanternGlow.material as THREE.SpriteMaterial).opacity = 0.72;
+      sh.state = 'idle';
+      sh.timer = 0;
+      sh.hitDone = false;
+    }
+  }
+
+  private enterChasePhase(fromCheckpoint = false): void {
+    const cp = CHECKPOINTS[fromCheckpoint ? this.checkpointId : 0];
     this.phase = 'chase';
     this.timePreset = 'kelam';
     this.chaseElapsed = 0;
     this.hullHp = this.maxHullHp;
-    this.hitInvuln = 0;
+    this.hitInvuln = 0.8;
     this.energy = 100;
-    this.boatX = 14;
-    this.boatZ = 40;
-    this.boatHeading = -1.2; // Aimed right through Gate 1 & Rock Arch!
-    this.boatSpeed = 12; // Immediate forward rush!
+    this.boatX = cp.x;
+    this.boatZ = cp.z;
+    this.boatHeading = cp.heading;
+    this.boatSpeed = 14;
     this.boatTurnVel = 0;
     this.camYawOffset = 0;
-    this.tideX = -24;
-    this.bellFlags = { warn1: false, lie: false, reveal: false };
+    this.tideX = cp.tideX;
+    this.bellFlags = {
+      warn1: this.checkpointId >= 1 && fromCheckpoint,
+      lie: false,
+      reveal: false,
+    };
     this.bellLieActive = false;
+    this.parryWindowActive = false;
     this.epilogueTimer = 0;
     this.epilogueStep = 0;
+    this.controlHint = 'E Lonceng: Tangkis Gelombang & Ungkap Arus';
 
     this.kakek.group.visible = false;
     this.batara.group.visible = true;
-    this.batara.group.position.set(-28, -4, 48);
+    this.batara.group.position.set(this.tideX - 24, -4, 48);
     this.kakekBell.group.visible = true;
     this.tideWall.mesh.visible = true;
     this.tideWall.mesh.position.set(this.tideX, 14, 24);
     this.safeHavenBeacon.visible = true;
     this.villagerShadow.visible = true;
+    this.act1Buoys.forEach((b) => (b.mesh.visible = false));
 
     this.chaseGates.forEach((g) => {
       g.mesh.visible = true;
-      g.used = false;
+      g.used = fromCheckpoint && g.x < cp.x - 4;
     });
     this.chaseHazards.forEach((h) => {
       h.mesh.visible = true;
       h.hitCooldown = 0;
     });
+    this.resetStiltHouses(true);
+    if (fromCheckpoint && this.checkpointId >= 1) {
+      for (const sh of this.stiltHouses) {
+        if (sh.x < cp.x - 6) {
+          sh.state = 'fallen';
+          sh.rig.cabin.position.y = -4.2;
+          sh.rig.cabin.rotation.z = sh.tiltDir * 1.15;
+          (sh.rig.lanternGlow.material as THREE.SpriteMaterial).opacity = 0;
+        }
+      }
+    }
 
     this.beacons[0].rig.lit = true; // Kakek lit the harbor beacon!
     this.showSubtitle(
-      {
-        speaker: 'lonceng',
-        speakerLabel: 'Lonceng Kakek',
-        text: 'LARILAH! Air pasang hitam bangkit! Ikuti gapura karang menuju Desa Tanpa Bayangan!',
-      },
-      4.5
+      fromCheckpoint
+        ? {
+            speaker: 'arka',
+            speakerLabel: 'Arka',
+            text: `Kembali di ${cp.label}—aku harus cepat melewati reruntuhan!`,
+          }
+        : {
+            speaker: 'arka',
+            speakerLabel: 'Arka',
+            text: 'Kakek—! Ombak hitam merobohkan rumah panggung! Aku harus ke Desa Tanpa Bayangan!',
+          },
+      4.4
     );
+    this.audio.setMusicState(true, 0.42);
     this.audio.playBellWhisper(false);
-    this.pushToast('Babak 1 · Desa Tanpa Bayangan', 'Lari dari Air Pasang Hitam menuju teluk emas!');
+    this.pushToast(
+      fromCheckpoint ? cp.label : 'Menit 2–5 · Air Pasang Hitam',
+      'Hindari rumah runtuh & tekan E untuk menangkis gelombang!'
+    );
     this.emitHud();
   }
 
   public resumeGame(): void {
     this.audio.unlock();
     if (this.phase === 'paused') {
-      this.phase = this.tideWall.mesh.visible ? 'chase' : 'playing';
+      this.phase = this.tideWall.mesh.visible
+        ? 'chase'
+        : this.act1Buoys.some((b) => b.mesh.visible)
+        ? 'act1_follow'
+        : 'playing';
+      this.audio.setMusicState(true, this.phase === 'chase' ? 0.5 : 0.14);
       this.emitHud();
     } else if (this.phase === 'victory' || this.phase === 'chapter_clear') {
       this.enterFreeExplore();
@@ -1432,7 +1614,7 @@ export class ArchipelagoGame {
   }
 
   public togglePause(): void {
-    if (this.phase === 'playing' || this.phase === 'chase') {
+    if (this.phase === 'playing' || this.phase === 'chase' || this.phase === 'act1_follow') {
       this.prevOpenPreset = this.timePreset;
       this.phase = 'paused';
       this.held.clear();
@@ -1440,10 +1622,16 @@ export class ArchipelagoGame {
       this.touchSteer = 0;
       this.touchThrottle = 0;
       this.audio.updateTideThreat(0);
+      this.audio.setMusicState(false, 0);
       this.emitHud();
     } else if (this.phase === 'paused') {
       this.timePreset = this.prevOpenPreset;
-      this.phase = this.tideWall.mesh.visible ? 'chase' : 'playing';
+      this.phase = this.tideWall.mesh.visible
+        ? 'chase'
+        : this.act1Buoys.some((b) => b.mesh.visible)
+        ? 'act1_follow'
+        : 'playing';
+      this.audio.setMusicState(true, this.phase === 'chase' ? 0.5 : 0.14);
       this.emitHud();
     }
   }
@@ -1455,11 +1643,14 @@ export class ArchipelagoGame {
   public returnToTitle(): void {
     this.phase = 'title';
     this.timePreset = 'senja';
+    this.controlHint = null;
     this.held.clear();
     this.audio.updateTideThreat(0);
+    this.audio.setMusicState(false, 0);
     this.resetWorldEntities();
     this.kakek.group.visible = true;
     this.kakek.group.position.set(10.6, 1.62, 34.4);
+    this.kakek.group.rotation.z = 0;
     this.batara.group.visible = false;
     this.tideWall.mesh.visible = false;
     this.safeHavenBeacon.visible = false;
@@ -1467,8 +1658,11 @@ export class ArchipelagoGame {
     this.kakekBell.group.visible = false;
     this.chaseGates.forEach((g) => (g.mesh.visible = false));
     this.chaseHazards.forEach((h) => (h.mesh.visible = false));
+    this.resetStiltHouses(false);
+    this.act1Buoys.forEach((b) => (b.mesh.visible = false));
     this.subtitle = null;
     this.bellLieActive = false;
+    this.parryWindowActive = false;
     this.emitHud();
   }
 
@@ -1574,7 +1768,12 @@ export class ArchipelagoGame {
     }
 
     if (code === 'Escape' || code === 'KeyP') {
-      if (this.phase === 'playing' || this.phase === 'chase' || this.phase === 'paused') {
+      if (
+        this.phase === 'playing' ||
+        this.phase === 'chase' ||
+        this.phase === 'act1_follow' ||
+        this.phase === 'paused'
+      ) {
         this.togglePause();
       }
       return;
@@ -1589,7 +1788,7 @@ export class ArchipelagoGame {
       return;
     }
 
-    if (this.phase === 'playing' || this.phase === 'chase') {
+    if (this.phase === 'playing' || this.phase === 'chase' || this.phase === 'act1_follow') {
       this.audio.unlock();
       if (!this.held.has(code)) {
         if (code === 'KeyE' || code === 'KeyF') this.justPressed.add('horn');
@@ -1764,7 +1963,12 @@ export class ArchipelagoGame {
       this.timePreset === 'siang' ? 0.25 : this.timePreset === 'senja' ? 0.65 : 0.9;
 
     // Phase-specific simulation
-    if (this.phase === 'intro') {
+    if (this.phase === 'act1_follow') {
+      this.elapsedSec += dt;
+      this.hornCooldown = Math.max(0, this.hornCooldown - dt);
+      this.stepBoatPhysics(dt, false);
+      this.stepAct1Follow(dt);
+    } else if (this.phase === 'intro') {
       this.stepIntroCinematic(dt);
     } else if (this.phase === 'chase') {
       this.chaseElapsed += dt;
@@ -1797,9 +2001,9 @@ export class ArchipelagoGame {
           this.epilogueStep = 1;
           this.showSubtitle(
             {
-              speaker: 'lonceng',
-              speakerLabel: 'Lonceng Kakek',
-              text: '…Mereka sudah mulai melupakan namanya.',
+              speaker: 'warga',
+              speakerLabel: 'Warga Desa Tanpa Bayangan',
+              text: '“Syukurlah kau selamat, Arka… tapi aneh, siapa nama kakek yang menyalakan suar tadi?”',
             },
             5.0
           );
@@ -1861,58 +2065,114 @@ export class ArchipelagoGame {
     }
   }
 
-  /** Dramatic 21-second live 3D opening sequence */
+  /** Menit 0–2: Playable sailing tutorial & live dialogue toward Kakek's glowing pier */
+  private stepAct1Follow(dt: number): void {
+    this.kakek.rightArm.rotation.x = -0.35 + Math.sin(this.simTime * 2.4) * 0.14;
+
+    for (const ab of this.act1Buoys) {
+      if (ab.reached) continue;
+      ab.mesh.position.y = seaWaveHeightAt(ab.x, ab.z, this.simTime) * 0.5;
+      if (Math.hypot(this.boatX - ab.x, this.boatZ - ab.z) < 7.2) {
+        ab.reached = true;
+        ab.mesh.visible = false;
+        this.energy = Math.min(100, this.energy + 30);
+        this.audio.playPearlChime(this.act1Buoys.filter((x) => x.reached).length);
+        this.spawnWaveRing(ab.x, 0.6, ab.z, 0xffd978, 18, 0.85);
+      }
+    }
+
+    if (!this.act1Flags.line2 && this.boatX > -16) {
+      this.act1Flags.line2 = true;
+      this.showSubtitle(
+        {
+          speaker: 'arka',
+          speakerLabel: 'Arka',
+          text: 'Kakek! Angin laut terasa aneh… seperti menahan napas.',
+        },
+        3.8
+      );
+      this.controlHint = 'Tahan Shift · Dorongan Angin ke Dermaga';
+    }
+
+    if (!this.act1Flags.line3 && this.boatX > -4) {
+      this.act1Flags.line3 = true;
+      this.showSubtitle(
+        {
+          speaker: 'kakek',
+          speakerLabel: 'Kakek',
+          text: 'Bunyikan loncengmu sekali, Nak—biar langit tahu kita masih berjaga!',
+        },
+        4.2
+      );
+      this.controlHint = 'Tekan E · Bunyikan Lonceng';
+    }
+
+    if (this.justPressed.has('horn') && this.hornCooldown <= 0) {
+      this.hornCooldown = 1.0;
+      this.act1Flags.bellDone = true;
+      this.audio.playBellWhisper(false);
+      this.spawnWaveRing(this.boatX, 0.6, this.boatZ, 0xffd268, 42, 1.35);
+      this.spawnWaveRing(10.6, 1.8, 34.4, 0xffdf78, 22, 1.2);
+      this.controlHint = 'Lurus menuju Dermaga Kakek';
+    }
+
+    // Trigger the <=13.5s Batara Kelam twist right as Arka arrives near Kakek!
+    const distToPier = Math.hypot(this.boatX - 10.6, this.boatZ - 34.4);
+    if (distToPier < 9.8 || this.boatX > 9.5) {
+      this.beginIntroTwist();
+    }
+  }
+
+  /** Tight 13.2-second dramatic twist cutscene (strictly under the 20s limit!) */
   private stepIntroCinematic(dt: number): void {
     this.introTime += dt;
     const t = this.introTime;
 
-    // Gentle boat bob during intro
     const waveY = seaWaveHeightAt(this.boatX, this.boatZ, this.simTime);
     const wn = seaWaveNormalAt(this.boatX, this.boatZ, this.simTime);
     this.boat.root.position.set(this.boatX, waveY + 0.15, this.boatZ);
     this.boat.root.rotation.set(wn.nz * 0.25, this.boatHeading, -wn.nx * 0.28);
 
-    // Beat 1: Kakek raises his lantern & ignites the final beacon (t = 1.8s)
-    if (t < 4.5) {
-      this.kakek.rightArm.rotation.x = THREE.MathUtils.damp(this.kakek.rightArm.rotation.x, -0.85, 3.0, dt);
+    // Beat 1: Kakek lights the beacon & the sun freezes crimson (t = 1.6s)
+    if (t < 3.2) {
+      this.kakek.rightArm.rotation.x = THREE.MathUtils.damp(this.kakek.rightArm.rotation.x, -0.9, 3.6, dt);
     }
-    if (t >= 1.8 && !this.introFlags.beaconLit) {
+    if (t >= 1.6 && !this.introFlags.beaconLit) {
       this.introFlags.beaconLit = true;
       this.beacons[0].rig.lit = true;
       this.audio.playBeaconLit();
-      this.spawnWaveRing(this.beacons[0].x, this.beacons[0].y + 8, this.beacons[0].z, 0xffd56a, 54, 1.8);
+      this.spawnWaveRing(this.beacons[0].x, this.beacons[0].y + 8, this.beacons[0].z, 0xffd56a, 54, 1.6);
     }
-
-    // Beat 2: The Sun freezes at the horizon & the sky turns crimson-indigo (t = 4.6s)
-    if (t >= 4.6 && !this.introFlags.sunFreeze) {
+    if (t >= 2.6 && !this.introFlags.sunFreeze) {
       this.introFlags.sunFreeze = true;
       this.timePreset = 'kelam';
-      this.shakeIntensity = 0.4;
+      this.shakeIntensity = 0.45;
+      this.audio.playHorn();
       this.showSubtitle(
         {
           speaker: 'narator',
-          speakerLabel: 'Senja Terhenti',
-          text: 'Matahari berhenti tepat di ufuk… angin mendadak mati.',
+          speakerLabel: 'Matahari Berhenti',
+          text: 'Matahari membeku di ufuk… angin mendadak padam!',
         },
-        4.6
+        2.4
       );
-      this.audio.playHorn();
     }
 
-    // Beat 3: Batara Kelam erupts from beneath the dark ocean (t = 8.4s)
-    if (t >= 8.4 && !this.introFlags.bataraRise) {
+    // Beat 2: Colossal Batara Kelam erupts from the sea (t = 4.5s)
+    if (t >= 4.5 && !this.introFlags.bataraRise) {
       this.introFlags.bataraRise = true;
       this.batara.group.visible = true;
       this.audio.playBataraRoar();
-      this.shakeIntensity = 0.95;
-      this.spawnWaveRing(-22, 0.5, 56, 0xff5a26, 68, 2.0);
+      this.audio.setMusicState(true, 0.78);
+      this.shakeIntensity = 1.05;
+      this.spawnWaveRing(-22, 0.5, 56, 0xff5a26, 70, 1.8);
       this.showSubtitle(
         {
           speaker: 'narator',
           speakerLabel: 'Batara Kelam',
-          text: 'Dari bawah ombak bangkit raksasa bermata satu—Batara Kelam!',
+          text: 'Dari dasar ombak bangkit raksasa bermata satu—Batara Kelam!',
         },
-        4.8
+        3.2
       );
       for (let i = 0; i < 36; i++) {
         const a = (i / 36) * Math.PI * 2;
@@ -1921,82 +2181,80 @@ export class ArchipelagoGame {
           Math.cos(a) * (6 + Math.random() * 10),
           6 + Math.random() * 16,
           Math.sin(a) * (6 + Math.random() * 10),
-          1.45, 0.25, 0.16, 0.22
+          1.4, 0.25, 0.16, 0.22
         );
       }
     }
 
     if (this.batara.group.visible) {
-      const targetY = t < 13.8 ? -2 : -5;
-      this.batara.group.position.y = THREE.MathUtils.damp(this.batara.group.position.y, targetY, 1.5, dt);
-      this.batara.eyeGlow.scale.setScalar(21 + Math.sin(t * 6) * 2.5);
-      // Reaching arms lunge toward Kakek!
-      const lunge = t >= 12.6 ? 0.55 : Math.sin(t * 1.4) * 0.12;
-      this.batara.leftArm.rotation.x = THREE.MathUtils.damp(this.batara.leftArm.rotation.x, -lunge, 3.2, dt);
-      this.batara.rightArm.rotation.x = THREE.MathUtils.damp(this.batara.rightArm.rotation.x, -lunge * 1.15, 3.2, dt);
+      const targetY = t < 8.4 ? -2 : -5;
+      this.batara.group.position.y = THREE.MathUtils.damp(this.batara.group.position.y, targetY, 2.2, dt);
+      this.batara.eyeGlow.scale.setScalar(21 + Math.sin(t * 7) * 2.8);
+      const lunge = t >= 7.2 ? 0.62 : Math.sin(t * 1.8) * 0.12;
+      this.batara.leftArm.rotation.x = THREE.MathUtils.damp(this.batara.leftArm.rotation.x, -lunge, 3.8, dt);
+      this.batara.rightArm.rotation.x = THREE.MathUtils.damp(this.batara.rightArm.rotation.x, -lunge * 1.15, 3.8, dt);
     }
 
-    // Beat 4: Batara Kelam drags Kakek beneath the waves (t = 13.5s)
-    if (t >= 13.5 && !this.introFlags.dragKakek) {
+    // Beat 3: Batara Kelam drags Kakek under; only the brass bell remains (t = 7.8s)
+    if (t >= 7.8 && !this.introFlags.dragKakek) {
       this.introFlags.dragKakek = true;
       this.audio.playHitCrash();
-      this.shakeIntensity = 1.1;
-      this.spawnWaveRing(10.6, 0.5, 34.4, 0xff5a26, 40, 1.6);
+      this.shakeIntensity = 1.15;
+      this.spawnWaveRing(10.6, 0.5, 34.4, 0xff5a26, 42, 1.5);
       this.kakekBell.group.visible = true;
       this.kakekBell.group.position.set(10.6, 4.2, 34.4);
       this.showSubtitle(
         {
-          speaker: 'narator',
-          speakerLabel: 'Ombak Hitam',
-          text: 'Ombak menelan dermaga… hanya lonceng perunggu Kakek yang tertinggal.',
+          speaker: 'arka',
+          speakerLabel: 'Arka',
+          text: 'KAKEK! Tidak…!',
         },
-        3.2
+        2.6
       );
     }
 
     if (this.introFlags.dragKakek) {
-      this.kakek.group.position.y = THREE.MathUtils.damp(this.kakek.group.position.y, -9.5, 2.2, dt);
-      this.kakek.group.rotation.z = THREE.MathUtils.damp(this.kakek.group.rotation.z, 0.65, 2.5, dt);
+      this.kakek.group.position.y = THREE.MathUtils.damp(this.kakek.group.position.y, -9.5, 2.8, dt);
+      this.kakek.group.rotation.z = THREE.MathUtils.damp(this.kakek.group.rotation.z, 0.72, 2.8, dt);
 
-      // Float the bell dramatically right over to your boat!
-      const destX = this.boatX + 1.5;
-      const destZ = this.boatZ - 1.5;
-      this.kakekBell.group.position.x = THREE.MathUtils.damp(this.kakekBell.group.position.x, destX, 2.2, dt);
-      this.kakekBell.group.position.y = THREE.MathUtils.damp(this.kakekBell.group.position.y, 4.0 + Math.sin(t * 4) * 0.3, 2.2, dt);
-      this.kakekBell.group.position.z = THREE.MathUtils.damp(this.kakekBell.group.position.z, destZ, 2.2, dt);
-      this.kakekBell.group.rotation.y += dt * 3.0;
+      const destX = this.boatX + 1.8;
+      const destZ = this.boatZ - 1.4;
+      this.kakekBell.group.position.x = THREE.MathUtils.damp(this.kakekBell.group.position.x, destX, 2.6, dt);
+      this.kakekBell.group.position.y = THREE.MathUtils.damp(this.kakekBell.group.position.y, 4.0 + Math.sin(t * 4) * 0.3, 2.6, dt);
+      this.kakekBell.group.position.z = THREE.MathUtils.damp(this.kakekBell.group.position.z, destZ, 2.6, dt);
+      this.kakekBell.group.rotation.y += dt * 3.4;
     }
 
-    // Beat 5: The Bell speaks in Kakek's voice! (t = 16.5s)
-    if (t >= 16.5 && !this.introFlags.bellSpeak) {
+    // Beat 4: Urgent chime launches Air Pasang Hitam (t = 10.6s -> 13.2s)
+    if (t >= 10.6 && !this.introFlags.bellSpeak) {
       this.introFlags.bellSpeak = true;
       this.audio.playBellWhisper(true);
-      this.spawnWaveRing(this.boatX, 2.0, this.boatZ, 0xffd268, 32, 1.5);
+      this.spawnWaveRing(this.boatX, 2.0, this.boatZ, 0xffd268, 34, 1.3);
       this.showSubtitle(
         {
-          speaker: 'lonceng',
-          speakerLabel: 'Lonceng Kakek',
-          text: '“Jangan percaya para penjaga.”',
+          speaker: 'narator',
+          speakerLabel: 'Air Pasang Hitam',
+          text: 'Hanya lonceng perunggu Kakek yang tersisa… dan dinding ombak hitam mulai menerjang!',
         },
-        4.4
+        2.6
       );
     }
 
-    // Seamless ignition into Babak 1 Escape Chase (t = 21.0s)
-    if (t >= 21.0) {
-      this.enterChasePhase();
+    if (t >= 13.2) {
+      this.checkpointId = 0;
+      this.enterChasePhase(false);
     }
   }
 
-  /** Thrilling Babak 1 Escape from the advancing Black Tide Wall */
+  /** Menit 2–5: Air Pasang Hitam escape with collapsing stilt houses, bell parry/reveal & checkpoints */
   private stepChaseLogic(dt: number): void {
-    // Advance Black Tide Wall relentlessly eastward (+X) along the escape channel
-    const tideBaseSpeed = 13.8 + Math.min(4.8, this.chaseElapsed * 0.14);
+    // Advance Black Tide Wall relentlessly eastward (+X)
+    const tideBaseSpeed = 13.6 + Math.min(4.8, this.chaseElapsed * 0.12);
     this.tideX += tideBaseSpeed * dt;
     this.tideWall.mesh.position.set(this.tideX, 14, this.boatZ * 0.45 + 16);
     this.tideWall.mat.uniforms.uTime.value = this.simTime;
 
-    // Batara Kelam shadows behind the Black Tide wall staring straight at the player
+    // Batara Kelam looms behind the Black Tide staring straight at Arka
     this.batara.group.position.x = this.tideX - 24;
     this.batara.group.position.z = THREE.MathUtils.damp(this.batara.group.position.z, this.boatZ, 1.2, dt);
     this.batara.group.position.y = -4 + Math.sin(this.simTime * 1.4) * 2.5;
@@ -2005,11 +2263,18 @@ export class ArchipelagoGame {
     const gap = this.boatX - this.tideX;
     const threat = THREE.MathUtils.clamp(1 - gap / 65, 0, 1);
     this.audio.updateTideThreat(0.22 + threat * 0.78);
+    this.audio.setMusicState(true, 0.35 + threat * 0.65);
     if (threat > 0.6) {
-      this.shakeIntensity = Math.max(this.shakeIntensity, (threat - 0.55) * 0.42);
+      this.shakeIntensity = Math.max(this.shakeIntensity, (threat - 0.55) * 0.4);
     }
 
-    // Narrative & Lonceng Pembohong beats triggered by progress!
+    // Unlock Checkpoint 2 cleanly right after clearing the Rock Arch!
+    if (this.checkpointId === 0 && this.boatX > 52) {
+      this.checkpointId = 1;
+      this.pushToast('Checkpoint Tercapai', 'Gapura Karang tersimpan');
+    }
+
+    // Narrative & Lonceng Pembohong beats triggered by progress
     if (!this.bellFlags.warn1 && this.boatX > 36) {
       this.bellFlags.warn1 = true;
       this.audio.playBoostGate();
@@ -2017,13 +2282,12 @@ export class ArchipelagoGame {
         {
           speaker: 'lonceng',
           speakerLabel: 'Lonceng Kakek',
-          text: 'Terus lurus menembus Gapura Karang! Jangan menoleh ke belakang!',
+          text: 'Terus lurus menembus Gapura Karang! Rumah panggung di samping mulai roboh!',
         },
         3.6
       );
     }
 
-    // THE LIE: After passing the Rock Arch, the Bell deliberately tries to steer player into dark reefs!
     if (!this.bellFlags.lie && this.boatX > 56) {
       this.bellFlags.lie = true;
       this.bellLieActive = true;
@@ -2035,7 +2299,7 @@ export class ArchipelagoGame {
           text: 'BELOK KIRI sekarang! Ada jalan pintas di balik batu gelap!',
           isLieHint: true,
         },
-        5.4
+        5.2
       );
     }
 
@@ -2047,11 +2311,68 @@ export class ArchipelagoGame {
         {
           speaker: 'narator',
           speakerLabel: 'Alam Berbisik',
-          text: 'Bagus! Burung laut dan arus biru tadi menyelamatkanmu dari kebohongan lonceng.',
+          text: 'Bagus! Burung laut dan arus biru tadi menyelamatkanmu dari jebakan karang.',
         },
         3.6
       );
     }
+
+    // Update collapsing stilt houses (rumah panggung yang runtuh) & detect active parry window!
+    let parryTarget: StiltHouseActor | null = null;
+    for (const sh of this.stiltHouses) {
+      if (sh.state === 'fallen') continue;
+      const dist = Math.hypot(this.boatX - sh.x, this.boatZ - sh.z);
+
+      if (sh.state === 'idle' && (dist < 30 || this.tideX > sh.x - 16)) {
+        sh.state = 'warning';
+        sh.timer = 0;
+        this.audio.playHouseCollapse();
+      } else if (sh.state === 'warning') {
+        sh.timer += dt;
+        const p = Math.min(1, sh.timer / 1.45);
+        sh.rig.cabin.rotation.z = sh.tiltDir * (Math.sin(sh.timer * 24) * 0.04 + p * 0.28);
+        sh.rig.warningRing.scale.setScalar(1 + p * 1.45);
+        (sh.rig.warningRing.material as THREE.MeshBasicMaterial).opacity = (0.35 + Math.sin(sh.timer * 18) * 0.22);
+        if (dist < 28) {
+          parryTarget = sh;
+        }
+        if (sh.timer >= 1.45) {
+          sh.state = 'collapsing';
+          sh.timer = 0;
+          this.shakeIntensity = Math.max(this.shakeIntensity, 0.55);
+          this.spawnWaveRing(sh.x, 0.7, sh.z, 0xff8052, 22, 1.0);
+          for (let i = 0; i < 16; i++) {
+            const a = (i / 16) * Math.PI * 2;
+            this.spawnParticle(
+              sh.x + Math.cos(a) * 2.5, 2.2, sh.z + Math.sin(a) * 2.5,
+              Math.cos(a) * (4 + Math.random() * 6),
+              4 + Math.random() * 9,
+              Math.sin(a) * (4 + Math.random() * 6),
+              0.9, 0.85, 0.72, 0.58
+            );
+          }
+        }
+      } else if (sh.state === 'parried' || sh.state === 'collapsing') {
+        sh.timer += dt;
+        const fall = Math.min(1, sh.timer / 1.05);
+        sh.rig.cabin.rotation.z = sh.tiltDir * (0.28 + fall * 0.92);
+        sh.rig.cabin.position.y = -fall * 4.5;
+        (sh.rig.warningRing.material as THREE.MeshBasicMaterial).opacity = Math.max(0, 0.45 * (1 - fall));
+        (sh.rig.lanternGlow.material as THREE.SpriteMaterial).opacity = Math.max(0, 0.72 * (1 - fall));
+
+        // Splash impact damage only if unparried and Arka sails right inside the collapse zone!
+        if (sh.state === 'collapsing' && !sh.hitDone && dist < 13.5 && this.hitInvuln <= 0) {
+          sh.hitDone = true;
+          this.damageHull(1, 'Reruntuhan rumah panggung menghantam perahu!');
+        }
+        if (fall >= 1) sh.state = 'fallen';
+      }
+    }
+
+    this.parryWindowActive = parryTarget !== null;
+    this.controlHint = this.parryWindowActive
+      ? 'Tekan E · TANGKIS Gelombang Runtuhan!'
+      : 'E Lonceng: Tangkis & Ungkap Arus · Shift Angin';
 
     // Current Boost Gates along the true nature-guided escape path
     for (const g of this.chaseGates) {
@@ -2091,12 +2412,26 @@ export class ArchipelagoGame {
       }
     }
 
-    // Horn action during chase rings the bell & highlights the safe harbor beacon
+    // Bell action: PARRY collapsing house wave OR REVEAL safe harbor current!
     if (this.justPressed.has('horn') && this.hornCooldown <= 0) {
-      this.hornCooldown = 1.1;
-      this.audio.playBellWhisper(false);
-      this.spawnWaveRing(this.boatX, 0.6, this.boatZ, 0xffd268, 48, 1.3);
-      this.spawnWaveRing(SAFE_HAVEN.x, 1.0, SAFE_HAVEN.z, 0xffdf78, 36, 1.4);
+      this.hornCooldown = 0.85;
+      if (parryTarget) {
+        parryTarget.state = 'parried';
+        parryTarget.timer = 0;
+        this.parryCount++;
+        this.energy = Math.min(100, this.energy + 38);
+        this.boatSpeed = Math.max(this.boatSpeed + 8, 28);
+        this.hitstopTimer = 0.045;
+        this.shakeIntensity = 0.35;
+        this.audio.playBellParry();
+        this.spawnWaveRing(this.boatX, 0.7, this.boatZ, 0xffe488, 34, 0.95);
+        this.spawnWaveRing(parryTarget.x, 0.9, parryTarget.z, 0x62f2e4, 24, 0.8);
+        this.pushToast('Tangkisan Lonceng!', 'Gelombang runtuhan terhalau · +Angin');
+      } else {
+        this.audio.playBellWhisper(false);
+        this.spawnWaveRing(this.boatX, 0.6, this.boatZ, 0xffd268, 48, 1.3);
+        this.spawnWaveRing(SAFE_HAVEN.x, 1.0, SAFE_HAVEN.z, 0xffdf78, 36, 1.4);
+      }
     }
 
     // Check if swallowed by the Black Tide!
@@ -2107,7 +2442,10 @@ export class ArchipelagoGame {
     }
 
     // Check victory arrival at Desa Tanpa Bayangan cove!
-    if (Math.hypot(this.boatX - SAFE_HAVEN.x, this.boatZ - SAFE_HAVEN.z) <= SAFE_HAVEN.radius || this.boatX >= SAFE_HAVEN.x + 2) {
+    if (
+      Math.hypot(this.boatX - SAFE_HAVEN.x, this.boatZ - SAFE_HAVEN.z) <= SAFE_HAVEN.radius ||
+      this.boatX >= SAFE_HAVEN.x + 2
+    ) {
       this.completeChapterOne();
     }
   }
@@ -2121,7 +2459,7 @@ export class ArchipelagoGame {
     this.spawnWaveRing(this.boatX, 0.5, this.boatZ, 0xff5a38, 18, 0.8);
     this.pushToast('Perahu Terbentur!', `${reason} (${this.hullHp}/${this.maxHullHp})`);
     if (this.hullHp <= 0) {
-      this.gameoverReason = 'Lunas perahu pecah dihantam karang gelap.';
+      this.gameoverReason = 'Lunas perahu pecah di antara reruntuhan dan karang gelap.';
       this.triggerGameOver();
     }
     this.emitHud();
@@ -2130,33 +2468,42 @@ export class ArchipelagoGame {
   private triggerGameOver(): void {
     this.audio.playBataraRoar();
     this.audio.updateTideThreat(0);
+    this.audio.setMusicState(false, 0);
     this.held.clear();
+    this.parryWindowActive = false;
     this.phase = 'gameover';
     this.emitHud();
   }
 
   private completeChapterOne(): void {
     this.audio.playBeaconLit();
+    this.audio.playBellWhisper(true);
     this.audio.updateTideThreat(0);
+    this.audio.setMusicState(true, 0.14);
     this.held.clear();
     this.phase = 'chapter_clear';
     this.timePreset = 'senja';
     this.epilogueTimer = 0;
     this.epilogueStep = 0;
+    this.controlHint = null;
     this.tideWall.mesh.visible = false;
     this.batara.group.visible = false;
     this.bellLieActive = false;
+    this.parryWindowActive = false;
     this.chaseGates.forEach((g) => (g.mesh.visible = false));
     this.chaseHazards.forEach((h) => (h.mesh.visible = false));
+    this.resetStiltHouses(false);
     this.spawnWaveRing(SAFE_HAVEN.x, 1.0, SAFE_HAVEN.z, 0xffdf78, 52, 1.9);
 
+    // Twist ending of Menit 2–5: The Bell speaks in Kakek's voice!
     this.showSubtitle(
       {
-        speaker: 'warga',
-        speakerLabel: 'Warga Desa Tanpa Bayangan',
-        text: '“Syukurlah kau selamat… tapi aneh, siapa nama kakek yang menyalakan suar tadi?”',
+        speaker: 'lonceng',
+        speakerLabel: 'Lonceng (Suara Kakek)',
+        text: '“Arka… jangan percaya para penjaga.”',
+        isLieHint: true,
       },
-      4.5
+      4.2
     );
     this.emitHud();
   }
@@ -2488,20 +2835,16 @@ export class ArchipelagoGame {
       this.camLook.lerp(_vec3B, 1 - Math.exp(-2.2 * dt));
     } else if (this.phase === 'intro') {
       const t = this.introTime;
-      if (t < 4.8) {
-        // Warm hero close-up of Kakek lighting the final pier beacon
+      if (t < 3.0) {
         _vec3A.set(24, 9.2, 46);
         _vec3B.set(8, 4.5, 31);
-      } else if (t < 8.4) {
-        // Pull back & look toward frozen sun horizon
+      } else if (t < 4.8) {
         _vec3A.set(26, 13, 52);
         _vec3B.set(-14, 15, 48);
-      } else if (t < 15.8) {
-        // Dramatic low-angle reveal of colossal Batara Kelam looming over Kakek!
+      } else if (t < 10.2) {
         _vec3A.set(32, 10.5, 34);
         _vec3B.set(-18, 22, 54);
       } else {
-        // Whip behind boat as Kakek's Bell whispers!
         _vec3A.set(2.5, 8.8, 46);
         _vec3B.set(26, 4.5, 34);
       }
@@ -2575,7 +2918,17 @@ export class ArchipelagoGame {
     };
 
     const markers: CompassMarker[] = [];
-    if (this.phase === 'chase') {
+    if (this.phase === 'act1_follow') {
+      const dx = 10.6 - this.boatX;
+      const dz = 34.4 - this.boatZ;
+      markers.push({
+        id: 'kakek-pier',
+        type: 'safe',
+        label: 'Dermaga Kakek',
+        relAngle: wrapAngle(Math.atan2(dx, -dz) - camAngle),
+        distance: Math.round(Math.hypot(dx, dz)),
+      });
+    } else if (this.phase === 'chase') {
       const dx = SAFE_HAVEN.x - this.boatX;
       const dz = SAFE_HAVEN.z - this.boatZ;
       markers.push({
@@ -2621,6 +2974,7 @@ export class ArchipelagoGame {
     }
 
     const headingDeg = (((-this.boatHeading * 180) / Math.PI) % 360 + 360) % 360;
+    const act1Progress = THREE.MathUtils.clamp((this.boatX + 28) / 38, 0, 1);
     const chaseProgress = THREE.MathUtils.clamp((this.boatX - 14) / (SAFE_HAVEN.x - 14), 0, 1);
 
     this.onHudUpdate({
@@ -2638,19 +2992,27 @@ export class ArchipelagoGame {
       headingDeg: Math.round(headingDeg),
       nearBeaconName,
       activeRegion:
-        this.phase === 'chase' || this.phase === 'chapter_clear'
-          ? 'Babak 1 · Desa Tanpa Bayangan'
+        this.phase === 'act1_follow'
+          ? 'Menit 0–2 · Matahari Berhenti'
+          : this.phase === 'chase' || this.phase === 'chapter_clear'
+          ? 'Menit 2–5 · Air Pasang Hitam'
           : nearestIslandName(this.boatX, this.boatZ),
       muted: this.audio.isMuted(),
       freeExplore: this.freeExplore,
       markers,
       toast: this.toast,
       subtitle: this.subtitle,
+      act1Progress,
       chaseProgress,
       tideGapMeters: Math.max(0, Math.round(this.boatX - this.tideX)),
       bellLieActive: this.bellLieActive,
-      chapterTitle: 'Desa Tanpa Bayangan',
+      parryReady: this.hornCooldown <= 0.02,
+      parryWindowActive: this.parryWindowActive,
+      parryCount: this.parryCount,
+      checkpointLabel: CHECKPOINTS[this.checkpointId].label,
+      chapterTitle: 'Matahari yang Dicuri',
       gameoverReason: this.gameoverReason,
+      controlHint: this.controlHint,
     });
   }
 
