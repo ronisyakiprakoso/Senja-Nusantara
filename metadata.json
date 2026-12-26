@@ -1,0 +1,6 @@
+{
+  "name": "Senja Nusantara",
+  "description": "Game eksplorasi open world 3D menyusuri kepulauan tropis, menyalakan lima suar kuno, dan mengumpulkan mutiara surya dengan perahu layar cadik.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
